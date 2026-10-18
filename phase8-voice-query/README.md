@@ -46,7 +46,7 @@ Every run is also appended to `output/query_history.jsonl` (append-only, one JSO
 python phase8-voice-query/src/history.py
 ```
 
-prints a per-provider summary (run count, average Grounding Score, average latency, total cost) followed by every individual run. The webapp's Voice Query page shows the same log as a table under "Progress across providers" (see below), refreshed after each new query.
+prints a per-provider summary (run count, average Grounding Score, average latency, total cost) followed by every individual run. The webapp's Voice Query page shows the same log as a table under "Progress across providers" (see below), refreshed after each new query. While a question is processing the page shows a step-by-step tracker; `run_query(on_stage=...)` reports `transcribing`, `retrieving` (with the transcribed question), `loading_model` (local/Mistral only), `answering` (with the model call status) and `done`.
 
 ## Web UI
 
