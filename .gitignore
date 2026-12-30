@@ -42,3 +42,6 @@ eval/output/
 *.onnx
 *.gguf
 *.ckpt
+
+# Copy of the server data kept by ./voice down
+server-data/

@@ -5,6 +5,11 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Also deploy to the running server (it must be on, and VTS_EC2_IP current)"
+        type: boolean
+        default: false
 
 jobs:
   build-and-push:
@@ -64,6 +69,8 @@ jobs:
 
   deploy:
     needs: build-and-push
+    # A push only builds the image: the server is normally off. ./voice up starts the latest image.
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy
     runs-on: ubuntu-latest
     env:
       IMAGE: ${{ needs.build-and-push.outputs.image }}

@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Run the voice-to-summary server only when needed: ./voice up | down | backup | status
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+TF="$ROOT/terraform"
+DATA="$ROOT/server-data"
+ENV_FILE="${VTS_ENV_FILE:-$HOME/.config/vts/vts.env}"
+IMAGE="${VTS_IMAGE:-ghcr.io/san-work-ravionics/voice-to-summary-dev/vts:latest}"
+APP_KEYS="ANTHROPIC_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VTS_JWT_SECRET VTS_BASE_URL"
+# server folder under /opt/vts : repo folder on the Mac
+FOLDERS="audio/output:audio-generation/output phase1/output:phase1-baseline/output
+phase2/output:phase2-checklist/output phase3/output:phase3-context/output
+phase4/output:phase4-assistant/output phase5/output:phase5-office-agent/output
+phase6/output:phase6-history/output phase7/output:phase7-reference-rag/output
+phase8/output:phase8-voice-query/output eval/output:eval/output"
+
+KNOWN="$(mktemp)"
+trap 'rm -f "$KNOWN"' EXIT
+SSH_OPTS="-i $TF/generated-key.pem -o UserKnownHostsFile=$KNOWN -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
+HOST=""
+
+die() { echo "voice: $*" >&2; exit 1; }
+remote() { ssh $SSH_OPTS "ubuntu@$HOST" "$@"; }
+copy() { rsync -az --rsync-path="sudo rsync" -e "ssh $SSH_OPTS" "$@"; }
+server_in_state() { terraform -chdir="$TF" state list 2>/dev/null | grep -q '^aws_instance\.vts'; }
+
+# VTS_HOST overrides the address. Otherwise ask AWS for the current one (it changes on stop/start).
+find_host() {
+  if [ -n "${VTS_HOST:-}" ]; then HOST="$VTS_HOST"; return; fi
+  server_in_state || die "there is no server (./voice up creates one)"
+  terraform -chdir="$TF" apply -refresh-only -auto-approve -input=false -var server_enabled=true >/dev/null
+  HOST="$(terraform -chdir="$TF" output -raw vts_public_ip)"
+  [ -n "$HOST" ] || die "the server has no public address (is it stopped?)"
+}
+
+wait_for_server() {
+  echo "Waiting for the server to be ready..."
+  for _ in $(seq 1 60); do
+    if remote "cloud-init status --wait >/dev/null; sudo systemctl is-active --quiet docker" 2>/dev/null; then return; fi
+    sleep 5
+  done
+  die "the server did not become ready. It is still running and billed; ./voice down removes it."
+}
+
+check_env() {
+  [ -f "$ENV_FILE" ] || die "missing $ENV_FILE (see terraform/vts.env.example)"
+  for key in GHCR_USER GHCR_PAT TUNNEL_TOKEN $APP_KEYS; do
+    [ -n "$(env_value "$key")" ] || die "$key is empty in $ENV_FILE"
+  done
+}
+env_value() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+push_data() {
+  for pair in $FOLDERS; do
+    remote_dir="${pair%%:*}"; repo_dir="${pair##*:}"
+    remote "sudo mkdir -p /opt/vts/$remote_dir"
+    if [ -d "$DATA/$remote_dir" ]; then copy "$DATA/$remote_dir/" "ubuntu@$HOST:/opt/vts/$remote_dir/"; fi
+    # results generated on the Mac are added, never overwriting the server copy
+    if [ -d "$ROOT/$repo_dir" ]; then copy --ignore-existing "$ROOT/$repo_dir/" "ubuntu@$HOST:/opt/vts/$remote_dir/"; fi
+  done
+  for extra in logs run_status; do
+    if [ -d "$DATA/$extra" ]; then copy "$DATA/$extra/" "ubuntu@$HOST:/opt/vts/$extra/"; fi
+  done
+}
+
+pull_data() {
+  mkdir -p "$DATA"
+  echo "Copying server data to $DATA ..."
+  copy --exclude=/cache --exclude=/app.env --exclude=/tunnel.env "ubuntu@$HOST:/opt/vts/" "$DATA/"
+  echo "Copied $(find "$DATA" -type f | wc -l | tr -d ' ') files."
+}
+
+start_app() {
+  env_value GHCR_PAT | remote "docker login ghcr.io -u '$(env_value GHCR_USER)' --password-stdin >/dev/null"
+  remote "docker pull '$IMAGE' && docker logout ghcr.io >/dev/null"
+  # secrets go over SSH into root-readable files; they are not in Terraform or user_data
+  { for key in $APP_KEYS; do echo "$key=$(env_value "$key")"; done; echo SUMMARY_PROVIDER=claude; echo VTS_AUTH=google; } \
+    | remote "umask 077; cat > /opt/vts/app.env"
+  echo "TUNNEL_TOKEN=$(env_value TUNNEL_TOKEN)" | remote "umask 077; cat > /opt/vts/tunnel.env"
+
+  volumes="-v /opt/vts/logs:/app/logs -v /opt/vts/run_status:/app/webapp/.run_status -v vts_cache:/cache"
+  for pair in $FOLDERS; do
+    mode=":ro"; [ "${pair%%:*}" = "phase8/output" ] && mode=""
+    volumes="$volumes -v /opt/vts/${pair%%:*}:/app/${pair##*:}$mode"
+  done
+  remote "docker rm -f vts vts-tunnel >/dev/null 2>&1 || true
+    docker run -d --name vts --restart unless-stopped -p 8743:8743 --env-file /opt/vts/app.env $volumes \
+      --log-driver awslogs --log-opt awslogs-region=ap-south-1 --log-opt awslogs-group=/vts/app \
+      --log-opt awslogs-stream=vts-container '$IMAGE' >/dev/null
+    docker run -d --name vts-tunnel --restart unless-stopped --network host --env-file /opt/vts/tunnel.env \
+      cloudflare/cloudflared:latest tunnel --no-autoupdate run >/dev/null"
+}
+
+health_check() {
+  echo "Waiting for the app..."
+  for _ in $(seq 1 30); do
+    if remote "curl -sf http://localhost:8743/healthz" >/dev/null 2>&1; then
+      remote "docker inspect -f '{{.State.Running}}' vts-tunnel" | grep -q true || die "app is up but the tunnel is not running"
+      return
+    fi
+    sleep 6
+  done
+  remote "docker logs vts --tail 40" || true
+  die "health check failed. The server is still running and billed; ./voice down removes it."
+}
+
+case "${1:-}" in
+  up)
+    check_env
+    terraform -chdir="$TF" apply -var server_enabled=true
+    find_host
+    wait_for_server
+    push_data
+    start_app
+    health_check
+    echo "Voice server is up: $(env_value VTS_BASE_URL)  (run ./voice down when finished)"
+    ;;
+  down)
+    server_in_state || die "there is no server, nothing to delete"
+    find_host
+    remote "docker stop vts-tunnel vts >/dev/null 2>&1 || true"
+    pull_data   # set -e: a failed copy stops here, before anything is deleted
+    echo "Terraform will now show what it deletes. Type yes only if it is the server and its two alarms."
+    terraform -chdir="$TF" apply -var server_enabled=false
+    ;;
+  backup)
+    find_host
+    pull_data
+    ;;
+  status)
+    if server_in_state; then echo "Server exists (billed)."; else echo "No server (no cost)."; fi
+    ;;
+  *)
+    die "usage: ./voice up | down | backup | status"
+    ;;
+esac
