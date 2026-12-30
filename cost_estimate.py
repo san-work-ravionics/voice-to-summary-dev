@@ -27,9 +27,9 @@ def estimate_cost_usd(provider, model_name, input_text, output_text):
         return {"input_tokens": None, "output_tokens": None, "cost_usd": None}
 
     try:
-        import anthropic
+        from claude_client import make_client
 
-        client = anthropic.Anthropic()
+        client = make_client()
         input_tokens = client.messages.count_tokens(
             model=model_name, messages=[{"role": "user", "content": input_text}],
         ).input_tokens

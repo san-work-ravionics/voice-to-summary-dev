@@ -97,6 +97,10 @@ resource "aws_iam_role" "vts_ec2" {
   })
 }
 
+# Claude sign-in without an API key: vts-ec2-role also has the customer
+# managed policy "vts-claude-identity-token" (sts:GetWebIdentityToken for
+# https://api.anthropic.com), created and attached once in the IAM console.
+
 resource "aws_iam_role_policy_attachment" "vts_cw_logs" {
   role       = aws_iam_role.vts_ec2.name
   policy_arn = "arn:aws:iam::aws:policy/CloudWatchLogsFullAccess"
@@ -213,6 +217,12 @@ resource "aws_instance" "vts" {
   count                  = var.server_enabled ? 1 : 0
   ami                    = var.ami_id
   private_ip             = var.private_ip
+
+  # hop limit 2 lets the app container use the IAM role of the server
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_put_response_hop_limit = 2
+  }
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.vts.id
   vpc_security_group_ids = [aws_security_group.vts.id]

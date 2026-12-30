@@ -14,6 +14,7 @@ import anthropic
 from docx import Document
 from openpyxl import Workbook, load_workbook
 
+from claude_client import make_client
 from llm_provider import CLAUDE_MODEL
 
 _NO_AUTH_ERROR = (
@@ -27,7 +28,7 @@ _client_instance = None
 def _get_client():
     global _client_instance
     if _client_instance is None:
-        _client_instance = anthropic.Anthropic()
+        _client_instance = make_client()
     return _client_instance
 
 

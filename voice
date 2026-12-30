@@ -7,7 +7,8 @@ TF="$ROOT/terraform"
 DATA="$ROOT/server-data"
 ENV_FILE="${VTS_ENV_FILE:-$HOME/.config/vts/vts.env}"
 IMAGE="${VTS_IMAGE:-ghcr.io/san-work-ravionics/voice-to-summary-dev/vts:latest}"
-APP_KEYS="ANTHROPIC_API_KEY GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VTS_JWT_SECRET VTS_BASE_URL"
+CLAUDE_IDS="ANTHROPIC_FEDERATION_RULE_ID ANTHROPIC_ORGANIZATION_ID ANTHROPIC_SERVICE_ACCOUNT_ID"
+APP_KEYS="GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VTS_JWT_SECRET VTS_BASE_URL"
 # server folder under /opt/vts : repo folder on the Mac
 FOLDERS="audio/output:audio-generation/output phase1/output:phase1-baseline/output
 phase2/output:phase2-checklist/output phase3/output:phase3-context/output
@@ -66,7 +67,7 @@ env_value() {
 check_env() {
   local missing=""
   load_stored_keys
-  for key in GHCR_USER GHCR_PAT TUNNEL_TOKEN $APP_KEYS; do
+  for key in GHCR_USER GHCR_PAT TUNNEL_TOKEN $APP_KEYS $CLAUDE_IDS; do
     [ -n "$(env_value "$key")" ] || missing="$missing $key"
   done
   [ -z "$missing" ] || die "missing settings:$missing (add them to $ENV_FILE, see terraform/vts.env.example)"
@@ -96,7 +97,7 @@ start_app() {
   env_value GHCR_PAT | remote "docker login ghcr.io -u '$(env_value GHCR_USER)' --password-stdin >/dev/null"
   remote "docker pull '$IMAGE' && docker logout ghcr.io >/dev/null"
   # secrets go over SSH into root-readable files; they are not in Terraform or user_data
-  { for key in $APP_KEYS; do echo "$key=$(env_value "$key")"; done; echo SUMMARY_PROVIDER=claude; echo VTS_AUTH=google; } \
+  { for key in $APP_KEYS $CLAUDE_IDS ANTHROPIC_WORKSPACE_ID; do echo "$key=$(env_value "$key")"; done; echo AWS_REGION=ap-south-1; echo SUMMARY_PROVIDER=claude; echo VTS_AUTH=google; } \
     | remote "umask 077; cat > /opt/vts/app.env"
   echo "TUNNEL_TOKEN=$(env_value TUNNEL_TOKEN)" | remote "umask 077; cat > /opt/vts/tunnel.env"
 
