@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the voice-to-summary server only when needed: ./voice up | down | backup | status
+# Run the voice-to-summary server only when needed: ./voice up | down | backup | status | check
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -15,15 +15,22 @@ phase4/output:phase4-assistant/output phase5/output:phase5-office-agent/output
 phase6/output:phase6-history/output phase7/output:phase7-reference-rag/output
 phase8/output:phase8-voice-query/output eval/output:eval/output"
 
+# App keys are kept on rita-node; anything set in $ENV_FILE takes priority.
+KEYS_HOST="${VTS_KEYS_HOST:-ubuntu@13.206.230.76}"
+KEYS_SSH_KEY="${VTS_KEYS_SSH_KEY:-$ROOT/../riia-jun-demo/riia-jun-release/terraform/generated-key.pem}"
+KEYS_FILE="vts-config/vts.env"
+
 KNOWN="$(mktemp)"
-trap 'rm -f "$KNOWN"' EXIT
+STORED="$(mktemp)"   # mktemp files are readable by this user only
+trap 'rm -f "$KNOWN" "$STORED"' EXIT
 SSH_OPTS="-i $TF/generated-key.pem -o UserKnownHostsFile=$KNOWN -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 HOST=""
 
 die() { echo "voice: $*" >&2; exit 1; }
 remote() { ssh $SSH_OPTS "ubuntu@$HOST" "$@"; }
 copy() { rsync -az --rsync-path="sudo rsync" -e "ssh $SSH_OPTS" "$@"; }
-server_in_state() { terraform -chdir="$TF" state list 2>/dev/null | grep -q '^aws_instance\.vts'; }
+# read the whole list first: piping into grep -q fails under pipefail when grep exits early
+server_in_state() { local list; list="$(terraform -chdir="$TF" state list 2>/dev/null)" || return 1; grep -q '^aws_instance\.vts' <<<"$list"; }
 
 # VTS_HOST overrides the address. Otherwise ask AWS for the current one (it changes on stop/start).
 find_host() {
@@ -43,13 +50,27 @@ wait_for_server() {
   die "the server did not become ready. It is still running and billed; ./voice down removes it."
 }
 
-check_env() {
-  [ -f "$ENV_FILE" ] || die "missing $ENV_FILE (see terraform/vts.env.example)"
-  for key in GHCR_USER GHCR_PAT TUNNEL_TOKEN $APP_KEYS; do
-    [ -n "$(env_value "$key")" ] || die "$key is empty in $ENV_FILE"
-  done
+load_stored_keys() {
+  ssh -i "$KEYS_SSH_KEY" -o ConnectTimeout=10 -o BatchMode=yes "$KEYS_HOST" "cat $KEYS_FILE" </dev/null >"$STORED" 2>/dev/null \
+    || echo "voice: could not read stored keys from $KEYS_HOST, using $ENV_FILE only" >&2
 }
-env_value() { sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1; }
+
+file_value() { if [ -f "$2" ]; then sed -n "s/^$1=//p" "$2" | tail -n 1; fi; }
+env_value() {
+  local value
+  value="$(file_value "$1" "$ENV_FILE")"
+  [ -n "$value" ] || value="$(file_value "$1" "$STORED")"
+  printf '%s\n' "$value"
+}
+
+check_env() {
+  local missing=""
+  load_stored_keys
+  for key in GHCR_USER GHCR_PAT TUNNEL_TOKEN $APP_KEYS; do
+    [ -n "$(env_value "$key")" ] || missing="$missing $key"
+  done
+  [ -z "$missing" ] || die "missing settings:$missing (add them to $ENV_FILE, see terraform/vts.env.example)"
+}
 
 push_data() {
   for pair in $FOLDERS; do
@@ -119,8 +140,9 @@ case "${1:-}" in
   down)
     server_in_state || die "there is no server, nothing to delete"
     find_host
-    remote "docker stop vts-tunnel vts >/dev/null 2>&1 || true"
-    pull_data   # set -e: a failed copy stops here, before anything is deleted
+    # </dev/null: ssh would otherwise swallow the answer meant for terraform
+    remote "docker stop vts-tunnel vts >/dev/null 2>&1 || true" </dev/null
+    pull_data </dev/null   # set -e: a failed copy stops here, before anything is deleted
     echo "Terraform will now show what it deletes. Type yes only if it is the server and its two alarms."
     terraform -chdir="$TF" apply -var server_enabled=false
     ;;
@@ -128,10 +150,14 @@ case "${1:-}" in
     find_host
     pull_data
     ;;
+  check)
+    check_env
+    echo "All settings found."
+    ;;
   status)
     if server_in_state; then echo "Server exists (billed)."; else echo "No server (no cost)."; fi
     ;;
   *)
-    die "usage: ./voice up | down | backup | status"
+    die "usage: ./voice up | down | backup | status | check"
     ;;
 esac

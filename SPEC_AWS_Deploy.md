@@ -254,6 +254,7 @@ The server exists only while it is used. This replaces the always-on design abov
 | `./voice status` | Shows whether the server is on |
 
 - Settings and secrets: `~/.config/vts/vts.env` on the Mac (example: `terraform/vts.env.example`). They are not in the repo or Terraform.
+- App keys and the tunnel token are also kept on `rita-node` (`~/vts-config/vts.env`, mode 600). `./voice` reads them from there when the Mac file leaves them empty. `./voice check` lists missing settings without touching AWS.
 - `terraform apply` asks for confirmation in both `up` and `down`; read the plan before typing `yes`.
 - Access: `voice.ravionics.nl` uses a Cloudflare Tunnel to `http://localhost:8743`; RITA's nginx is not involved.
 - A push to `main` only builds the image.
