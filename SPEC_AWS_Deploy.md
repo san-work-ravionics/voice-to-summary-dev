@@ -258,3 +258,4 @@ The server exists only while it is used. This replaces the always-on design abov
 - `terraform apply` asks for confirmation in both `up` and `down`; read the plan before typing `yes`.
 - Access: `voice.ravionics.nl` uses a Cloudflare Tunnel to `http://localhost:8743`; RITA's nginx is not involved.
 - A push to `main` only builds the image.
+- Claude sign-in: no API key on the server. The role `vts-ec2-role` requests an AWS identity token and `claude_client.py` exchanges it (Workload Identity Federation). Needs outbound web identity federation enabled in IAM, and a rule in the Claude Console pinned to that role.
