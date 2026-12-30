@@ -22,6 +22,23 @@ variable "instance_type" {
   default     = "t3.micro"
 }
 
+variable "server_enabled" {
+  description = "true = the server exists, false = it is deleted. No default on purpose, so a plain apply cannot create or delete it by accident. Use ./voice up and ./voice down."
+  type        = bool
+}
+
+variable "ami_id" {
+  description = "Ubuntu 22.04 image, pinned: a newer image would replace the server and wipe its disk."
+  type        = string
+  default     = "ami-0aa761682283b4cc8"
+}
+
+variable "private_ip" {
+  description = "Fixed private address of the server."
+  type        = string
+  default     = "10.0.2.14"
+}
+
 # ── Observability ─────────────────────────────────────────────────────────────
 
 variable "alert_email" {

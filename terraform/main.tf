@@ -4,15 +4,6 @@ locals {
 
 # ── Data Sources: RITA's existing infrastructure ─────────────────────────────
 
-data "aws_ami" "ubuntu" {
-  most_recent = true
-  owners      = ["099720109477"] # Canonical
-  filter {
-    name   = "name"
-    values = ["ubuntu/images/hvm-ssd/ubuntu-jammy-22.04-amd64-server-*"]
-  }
-}
-
 data "aws_vpc" "rita" {
   tags = { Name = "rita-vpc" }
 }
@@ -139,6 +130,7 @@ resource "aws_sns_topic_subscription" "vts_alerts_email" {
 # ── CloudWatch Alarms ────────────────────────────────────────────────────────
 
 resource "aws_cloudwatch_metric_alarm" "vts_cpu_high" {
+  count               = var.server_enabled ? 1 : 0
   alarm_name          = "${local.app_name}-cpu-high"
   alarm_description   = "VtS EC2 CPU > 80% for 10 min"
   comparison_operator = "GreaterThanThreshold"
@@ -150,10 +142,11 @@ resource "aws_cloudwatch_metric_alarm" "vts_cpu_high" {
   threshold           = 80
   alarm_actions       = [aws_sns_topic.vts_alerts.arn]
   ok_actions          = [aws_sns_topic.vts_alerts.arn]
-  dimensions          = { InstanceId = aws_instance.vts.id }
+  dimensions          = { InstanceId = aws_instance.vts[0].id }
 }
 
 resource "aws_cloudwatch_metric_alarm" "vts_status_check" {
+  count               = var.server_enabled ? 1 : 0
   alarm_name          = "${local.app_name}-status-check-failed"
   alarm_description   = "VtS EC2 system status check failed — auto-recovery triggered"
   comparison_operator = "GreaterThanThreshold"
@@ -167,7 +160,7 @@ resource "aws_cloudwatch_metric_alarm" "vts_status_check" {
     "arn:aws:automate:${var.aws_region}:ec2:recover",
     aws_sns_topic.vts_alerts.arn,
   ]
-  dimensions = { InstanceId = aws_instance.vts.id }
+  dimensions = { InstanceId = aws_instance.vts[0].id }
 }
 
 resource "aws_cloudwatch_log_metric_filter" "vts_errors" {
@@ -217,7 +210,9 @@ resource "local_file" "private_key" {
 # ── EC2 Instance ──────────────────────────────────────────────────────────────
 
 resource "aws_instance" "vts" {
-  ami                    = data.aws_ami.ubuntu.id
+  count                  = var.server_enabled ? 1 : 0
+  ami                    = var.ami_id
+  private_ip             = var.private_ip
   instance_type          = var.instance_type
   subnet_id              = aws_subnet.vts.id
   vpc_security_group_ids = [aws_security_group.vts.id]
@@ -254,4 +249,20 @@ resource "aws_instance" "vts" {
   tags = {
     Name = "${local.app_name}-node"
   }
+}
+
+# The server and its two alarms gained a count; these keep the existing ones in place.
+moved {
+  from = aws_instance.vts
+  to   = aws_instance.vts[0]
+}
+
+moved {
+  from = aws_cloudwatch_metric_alarm.vts_cpu_high
+  to   = aws_cloudwatch_metric_alarm.vts_cpu_high[0]
+}
+
+moved {
+  from = aws_cloudwatch_metric_alarm.vts_status_check
+  to   = aws_cloudwatch_metric_alarm.vts_status_check[0]
 }

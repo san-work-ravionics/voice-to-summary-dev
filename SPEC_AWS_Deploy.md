@@ -239,3 +239,22 @@ docker --version
 | CI/CD pipeline | `riia-aug-release/.github/workflows/deploy.yaml` |
 | Deploy spec | `riia-agentic-firm/project-office/specs/SPEC_Prod_Deploy.md` |
 | Deploy knowledge base | `riia-agentic-firm/project-office/ops-deployments/DEPLOYMENT_KNOWLEDGE.md` |
+
+---
+
+## On-demand server (Feature 63)
+
+The server exists only while it is used. This replaces the always-on design above.
+
+| Command | What it does |
+|---|---|
+| `./voice up` | Creates the server, copies the data to it, starts the latest image and the Cloudflare tunnel, checks `/healthz` |
+| `./voice down` | Stops the app, copies the data to `server-data/`, then deletes the server and disk |
+| `./voice backup` | Copies the data from a running server without deleting anything |
+| `./voice status` | Shows whether the server is on |
+
+- Settings and secrets: `~/.config/vts/vts.env` on the Mac (example: `terraform/vts.env.example`). They are not in the repo or Terraform.
+- App keys and the tunnel token are also kept on `rita-node` (`~/vts-config/vts.env`, mode 600). `./voice` reads them from there when the Mac file leaves them empty. `./voice check` lists missing settings without touching AWS.
+- `terraform apply` asks for confirmation in both `up` and `down`; read the plan before typing `yes`.
+- Access: `voice.ravionics.nl` uses a Cloudflare Tunnel to `http://localhost:8743`; RITA's nginx is not involved.
+- A push to `main` only builds the image.
